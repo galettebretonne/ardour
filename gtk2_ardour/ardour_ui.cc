@@ -3134,6 +3134,36 @@ ARDOUR_UI::trigger_slot (int c, int r)
 }
 
 void
+ARDOUR_UI::rec_slot (int c, int r)
+{
+	if (!_session) {
+		return;
+	}
+
+	std::shared_ptr<ARDOUR::TriggerBox> tb = _session->triggerbox_at (c);
+	if (!tb) {
+		return;
+	}
+
+	ARDOUR::TriggerPtr trigger = _session->trigger_at (c, r);
+	if (!trigger) {
+		return;
+	}
+
+	/* Enable record mode on the TriggerBox if not already active */
+	if (!tb->record_enabled()) {
+		tb->set_record_enabled (true);
+	}
+
+	/* Toggle arm on the specific slot */
+	if (trigger->armed()) {
+		trigger->disarm ();
+	} else {
+		trigger->arm ();
+	}
+}
+
+void
 ARDOUR_UI::trigger_cue_row (int r)
 {
 	if (!_basic_ui) {
