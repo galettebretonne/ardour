@@ -4768,24 +4768,47 @@ TriggerBox::stop_all_quantized ()
 void
 TriggerBox::bang_trigger_at (Triggers::size_type row, float velocity)
 {
-	TriggerPtr t = trigger(row);
-	if (t && t->playable()) {
+	TriggerPtr t = trigger (row);
+	if (t && t->playable ()) {
 		t->bang (velocity);
+	} else if (t && record_enabled ()) {
+		/* match GUI behavior: an empty slot on a rec-enabled track arms/disarms recording */
+		if (t->armed ()) {
+			t->disarm ();
+		} else {
+			t->arm ();
+		}
 	} else {
 		/* by convention, an empty slot is effectively a STOP button */
-		stop_all_quantized();
+		stop_all_quantized ();
 	}
 }
 
 void
 TriggerBox::unbang_trigger_at (Triggers::size_type row)
 {
-	TriggerPtr t = trigger(row);
-	if (t && t->playable()) {
-		t->unbang();
+	TriggerPtr t = trigger (row);
+	if (t && t->playable ()) {
+		t->unbang ();
+	} else if (t && record_enabled ()) {
+		/* releasing a pad used to arm an empty slot must not stop playback */
 	} else {
 		/* you shouldn't be able to unbang an empty slot; but if this somehow happens we'll just treat it as a */
-		stop_all_quantized();
+		stop_all_quantized ();
+	}
+}
+
+void
+TriggerBox::toggle_arm_trigger_at (Triggers::size_type row)
+{
+	TriggerPtr t = trigger (row);
+	if (!t) {
+		return;
+	}
+	if (t->armed ()) {
+		t->disarm ();
+	} else {
+		t->arm ();
 	}
 }
 
