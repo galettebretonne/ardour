@@ -56,6 +56,7 @@ namespace ARDOUR {
 	class MidiBuffer;
 	class MidiTrack;
 	class Trigger;
+	class TriggerBox;
 }
 
 #ifdef LAUNCHPAD_MINI
@@ -246,6 +247,13 @@ class LaunchKey4 : public MIDISurface
 
 	void trigger_property_change (PBD::PropertyChange, ARDOUR::Trigger*);
 	void trigger_pad_light (Pad& pad, std::shared_ptr<ARDOUR::Route> r, ARDOUR::Trigger* t);
+	void trigger_arm_changed (ARDOUR::Trigger const *);
+	void cue_rec_enable_changed (uint32_t which);
+	std::shared_ptr<ARDOUR::TriggerBox> triggerbox_for_button (int which) const;
+
+	static const int record_color_index = 0x5;      /* bright red */
+	static const int cue_norec_color_index = 0x7;   /* dim red */
+	static const int play_color_index = 0x15;       /* green */
 	PBD::ScopedConnectionList trigger_connections;
 
 	void display_session_layout ();

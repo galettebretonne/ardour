@@ -193,6 +193,7 @@ LaunchKey4::LaunchKey4 (ARDOUR::Session& s)
 	build_pad_map ();
 
 	Trigger::TriggerPropertyChange.connect (trigger_connections, invalidator (*this), std::bind (&LaunchKey4::trigger_property_change, this, _1, _2), this);
+	Trigger::TriggerArmChanged.connect (trigger_connections, invalidator (*this), std::bind (&LaunchKey4::trigger_arm_changed, this, _1), this);
 	ControlProtocol::PluginSelected.connect (session_connections, invalidator (*this), std::bind (&LaunchKey4::plugin_selected, this, _1), this);
 
 	session->RecordStateChanged.connect (session_connections, invalidator(*this), std::bind (&LaunchKey4::record_state_changed, this), this);
@@ -292,6 +293,23 @@ LaunchKey4::show_rec_enable (int n)
 	LightingMode mode = session->actively_recording() ? Solid : Pulse;
 	const int rec_color_index = 0x5; /* bright red */
 	const int norec_color_index = 0x0;
+
+	if (pad_function == Triggers) {
+		/* In cue mode the buttons rec-enable the track's cues
+		 * (live looping), not the track itself.
+		 */
+		std::shared_ptr<TriggerBox> tb = triggerbox_for_button (n);
+		if (tb) {
+			if (tb->record_enabled () == Recording) {
+				light_button (Button1 + n, Pulse, rec_color_index);
+			} else {
+				light_button (Button1 + n, Solid, tb->rec_enabled () ? rec_color_index : cue_norec_color_index);
+			}
+		} else {
+			light_button (Button1 + n, Solid, 0x0);
+		}
+		return;
+	}
 
 	if (stripable[n]) {
 		std::shared_ptr<AutomationControl> ac = stripable[n]->rec_enable_control();
@@ -981,8 +999,30 @@ LaunchKey4::pad_trigger (Pad& pad, int velocity)
 		trigger_stop_col (pad.x, true); /* immediate */
 	} else {
 		TriggerPtr trigger = session->trigger_at (pad.x, pad.y + scroll_y_offset);
+
+		if (!trigger) {
+			return;
+		}
+
+		if (trigger->armed ()) {
+			/* armed or recording: disarm. If capture has started, this
+			 * ends the take at the next quantization point, after which
+			 * the new clip starts playing.
+			 */
+			trigger->disarm ();
+			return;
+		}
+
+		if (!trigger->playable () && trigger->box ().rec_enabled ()) {
+			/* empty slot of a cue rec-enabled track: arm it for recording */
+			trigger->arm ();
+			return;
+		}
+
 		switch (trigger->state()) {
 		case Trigger::Stopped:
+		case Trigger::Running:
+			/* start, or relaunch according to the slot's launch style */
 			trigger->bang (velocity / 127.0f);
 			break;
 		default:
@@ -1057,8 +1097,28 @@ LaunchKey4::trigger_property_change (PropertyChange pc, Trigger* t)
 void
 LaunchKey4::trigger_pad_light (Pad& pad, std::shared_ptr<Route> r, Trigger* t)
 {
-	if (!r || !t || !t->playable()) {
+	if (!r || !t) {
 		unlight_pad (pad.id);
+		return;
+	}
+
+	TriggerBox& tb (t->box());
+
+	if (t->armed()) {
+		if (tb.record_enabled() == Recording) {
+			light_pad (pad.id, Pulse, record_color_index); /* recording */
+		} else {
+			light_pad (pad.id, Flash, record_color_index); /* waiting to record */
+		}
+		return;
+	}
+
+	if (!t->playable()) {
+		if (tb.rec_enabled()) {
+			light_pad (pad.id, Solid, record_color_index); /* ready to record */
+		} else {
+			unlight_pad (pad.id);
+		}
 		return;
 	}
 
@@ -1073,13 +1133,13 @@ LaunchKey4::trigger_pad_light (Pad& pad, std::shared_ptr<Route> r, Trigger* t)
 		break;
 
 	case Trigger::WaitingToStart:
-		msg[0] |= 0x2; /* channel 2=> pulsing */
-		msg[2] = 0x17; // find_closest_palette_color (r->presentation_info().color()));
+		msg[0] |= 0x1; /* channel 1 => flashing */
+		msg[2] = play_color_index;
 		break;
 
 	case Trigger::Running:
-		/* choose contrasting color from the base one */
-		msg[2] = find_closest_palette_color (HSV(r->presentation_info().color()).opposite());
+		msg[0] |= 0x2; /* channel 2 => pulsing */
+		msg[2] = play_color_index;
 		break;
 
 	case Trigger::WaitingForRetrigger:
@@ -1091,6 +1151,46 @@ LaunchKey4::trigger_pad_light (Pad& pad, std::shared_ptr<Route> r, Trigger* t)
 	}
 
 	daw_write (msg, 3);
+}
+
+void
+LaunchKey4::trigger_arm_changed (Trigger const * t)
+{
+	if (!t || pad_function != Triggers) {
+		return;
+	}
+
+	int x = t->box().order() - scroll_x_offset;
+	int y = t->index() - scroll_y_offset;
+
+	if (x < 0 || x >= PAD_COLUMNS || y < 0 || y >= PAD_ROWS) {
+		return;
+	}
+
+	map_triggerbox (x);
+}
+
+void
+LaunchKey4::cue_rec_enable_changed (uint32_t n)
+{
+	if (button_mode == ButtonsRecEnable) {
+		show_rec_enable (n);
+	}
+
+	if (pad_function == Triggers) {
+		/* empty slots light up (or not) depending on cue rec-enable */
+		map_triggers ();
+	}
+}
+
+std::shared_ptr<TriggerBox>
+LaunchKey4::triggerbox_for_button (int n) const
+{
+	std::shared_ptr<Route> r = std::dynamic_pointer_cast<Route> (stripable[n]);
+	if (!r) {
+		return std::shared_ptr<TriggerBox> ();
+	}
+	return r->triggerbox ();
 }
 
 void
@@ -2113,6 +2213,11 @@ LaunchKey4::set_pad_function (PadFunction f)
 		map_mute_solo ();
 	}
 
+	/* in rec-enable mode, the fader buttons target cues or tracks depending on the pad function */
+	if (button_mode == ButtonsRecEnable) {
+		map_rec_enable ();
+	}
+
 	/* Turn up/down arrows on/off depending on pad mode, also scene mode */
 
 	msg[0] = 0xb0;
@@ -2235,6 +2340,14 @@ LaunchKey4::button_press (int n)
 		session->selection().select_stripable_and_maybe_group (stripable[n], SelectionSet);
 		break;
 	case ButtonsRecEnable:
+		if (pad_function == Triggers) {
+			/* cue mode: rec-enable the track's cues for live looping */
+			std::shared_ptr<TriggerBox> tb = triggerbox_for_button (n);
+			if (tb) {
+				tb->set_record_enabled (!tb->rec_enabled ());
+			}
+			break;
+		}
 		ac = stripable[n]->rec_enable_control();
 		if (ac) {
 			ac->set_value (!ac->get_value(), Controllable::NoGroup);
@@ -2320,6 +2433,11 @@ LaunchKey4::switch_bank (uint32_t base)
 			std::shared_ptr<AutomationControl> rec_ac = stripable[n]->rec_enable_control();
 			if (rec_ac) {
 				rec_ac->Changed.connect (stripable_connections, invalidator (*this), std::bind (&LaunchKey4::rec_enable_changed, this, n), this);
+			}
+
+			std::shared_ptr<TriggerBox> tb = triggerbox_for_button (n);
+			if (tb) {
+				tb->RecEnableChanged.connect (stripable_connections, invalidator (*this), std::bind (&LaunchKey4::cue_rec_enable_changed, this, n), this);
 			}
 			
 			std::shared_ptr<AutomationControl> gain_ac = stripable[n]->gain_control();
